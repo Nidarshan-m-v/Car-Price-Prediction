@@ -1,0 +1,14 @@
+version: "3.8"
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      MODEL_PATH: /app/model/model_pipeline.pkl
+      MODEL_INFO_PATH: /app/model/model_info.json
+      RELOAD_TOKEN: changeme
+    volumes:
+      - ./backend/model:/app/model:ro   # mount folder containing model_pipeline.pkl & model_info.json for local dev
