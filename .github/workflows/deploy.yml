@@ -1,57 +1,83 @@
-name: CI/CD Pipeline - UsedCar Backend
+name: CI/CD — Build, Push & Deploy
 
 on:
   push:
-    branches:
-      - main
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest
 
 jobs:
-  build:
+  build_and_push:
+    name: Build and Push Docker image
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ env.IMAGE_NAME }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
+      - name: Checkout repo
+        uses: actions/checkout@v4
 
-      - name: Log in to DockerHub
+      - name: Set up QEMU (for cross-platform) 
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to DockerHub
         uses: docker/login-action@v2
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build Docker image
-        run: |
-          docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest ./backend
-          docker tag ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:${{ github.sha }}
-
-      - name: Push Docker image
-        run: |
-          docker push ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest
-          docker push ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:${{ github.sha }}
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: ${{ env.IMAGE_NAME }}
 
   deploy:
+    name: Deploy to EC2
     runs-on: ubuntu-latest
-    needs: build
+    needs: build_and_push
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
+      - name: Wait briefly (ensure image available on DockerHub)
+        run: sleep 6
 
-      - name: Setup SSH
-        uses: webfactory/ssh-agent@v0.7.0
+      - name: Deploy via SSH to EC2 (pull & run)
+        uses: appleboy/ssh-action@v0.1.8
         with:
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          host: ${{ secrets.DEPLOY_HOST }}           # EC2 public IP or DNS
+          username: ${{ secrets.DEPLOY_USER }}       # 'deploy'
+          key: ${{ secrets.DEPLOY_KEY }}             # PRIVATE key (base64 not needed)
+          port: 22
+          script: |
+            set -euo pipefail
+            echo "Deploy user: $(whoami) ; Running on: $(hostname)"
+            # pull latest image
+            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest || exit 1
 
-      - name: Deploy on EC2
-        run: |
-          ssh -o StrictHostKeyChecking=no ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} << 'EOF'
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest
-            docker rm -f usedcar_backend || true
+            # stop & remove old container (if exists)
+            if docker ps -a --format '{{.Names}}' | grep -q '^usedcar_backend$'; then
+              echo "Stopping existing container..."
+              docker rm -f usedcar_backend || true
+            fi
+
+            # run new container (adjust envs as needed)
             docker run -d --name usedcar_backend \
               -e MODEL_PATH=/app/model/model_pipeline.pkl \
               -e MODEL_INFO_PATH=/app/model/model_info.json \
-              -e S3_MODEL_URI="s3://usedcar-price-models-v1/models/model_pipeline_v1.pkl" \
-              -e RELOAD_TOKEN="changeme" \
-              -e APP_PORT=8000 \
+              -e S3_MODEL_URI="${{ secrets.S3_MODEL_URI }}" \
+              -e AWS_REGION="${{ secrets.AWS_REGION }}" \
+              -e RELOAD_TOKEN="${{ secrets.RELOAD_TOKEN }}" \
               -p 8000:8000 \
               --restart unless-stopped \
               ${{ secrets.DOCKERHUB_USERNAME }}/usedcar-backend:latest
-          EOF
+
+            # show container status
+            docker ps --filter "name=usedcar_backend" --format "table {{.ID}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"
+            docker logs --tail 50 usedcar_backend || true

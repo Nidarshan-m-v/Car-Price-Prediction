@@ -10,5 +10,7 @@ services:
       MODEL_PATH: /app/model/model_pipeline.pkl
       MODEL_INFO_PATH: /app/model/model_info.json
       RELOAD_TOKEN: changeme
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
     volumes:
-      - ./backend/model:/app/model:ro   # mount folder containing model_pipeline.pkl & model_info.json for local dev
+      - ./backend/model:/app/model:ro
